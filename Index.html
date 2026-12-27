@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prediction Super</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f6f5;--card:#fff;--text:#111;--accent:#0a7d45}
+@media(prefers-color-scheme:dark){:root{--bg:#101412;--card:#1b221e;--text:#eee;--accent:#35c279}}
+body{margin:0;padding:12px;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text)}
+h1{color:var(--accent);margin:4px 0}
+input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--accent);background:var(--card);color:var(--text)}
+input{width:100%;box-sizing:border-box;margin:6px 0}
+.card{background:var(--card);border-radius:10px;padding:12px;margin:8px 0}
+.pick{color:var(--accent);font-weight:bold}
+small{opacity:.7}
+</style>
+</head>
+<body>
+<h1>Prediction Super</h1>
+<small>18+ only. Estimates, not guarantees. You can lose money.</small>
+<input type="date" id="date">
+<input type="search" id="search" placeholder="Search team">
+<div class="card"><b>My picks</b><div id="slip">Tap “Add” on a match.</div>
+<button id="copy">Copy picks</button> <button id="clear">Clear</button></div>
+<div id="list">Loading…</div>
+<script>
+const $ = id => document.getElementById(id);
+let games = [], slip = [];
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+// Strength 0 to 1 from season record (W-D-L) and recent form
+function strength(team) {
+  const rec = team.records && team.records[0] && team.records[0].summary;
+  const [w, d, l] = (rec || "").split("-").map(Number);
+  const n = w + d + l;
+  if (!n || n < 4) return null;
+  let s = (3 * w + d) / (3 * n);
+  const form = (team.form || "").split("");
+  if (form.length) {
+    const f = form.reduce((t, r) => t + (r === "W" ? 3 : r === "D" ? 1 : 0), 0) / (3 * form.length);
+    s = 0.6 * s + 0.4 * f;
+  }
+  return s;
+}
+
+function predict(home, away) {
+  const h = strength(home), a = strength(away);
+  if (h === null || a === null) return "Not enough data";
+  const gap = h + 0.08 - a; // small home advantage
+  if (gap > 0.3) return home.team.displayName + " to win";
+  if (gap < -0.3) return away.team.displayName + " to win";
+  if (gap > 0.1) return home.team.displayName + " or draw";
+  if (gap < -0.1) return away.team.displayName + " or draw";
+  return "Too close to call";
+}
+
+function drawSlip() {
+  $("slip").textContent = "";
+  if (!slip.length) $("slip").textContent = "Tap “Add” on a match.";
+  slip.forEach(p => $("slip").append(el("div", p)));
+}
+
+function draw() {
+  const q = $("search").value.toLowerCase();
+  $("list").textContent = "";
+  const shown = games.filter(g => (g.name || "").toLowerCase().includes(q));
+  if (!shown.length) $("list").textContent = "No matches found.";
+  shown.forEach(g => {
+    const c = g.competitions[0];
+    const home = c.competitors.find(t => t.homeAway === "home");
+    const away = c.competitors.find(t => t.homeAway === "away");
+    if (!home || !away) return;
+    const state = g.status.type.state;
+    const title = home.team.displayName + " vs " + away.team.displayName;
+    const info = state === "pre"
+      ? new Date(g.date).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
+      : home.score + " - " + away.score + " (" + g.status.type.shortDetail + ")";
+    const card = el("div", "", "card");
+    card.append(el("div", title), el("small", info));
+    if (state === "pre") {
+      const pick = predict(home, away);
+      card.append(el("div", pick, "pick"));
+      if (pick !== "Not enough data" && pick !== "Too close to call") {
+        const b = el("button", "Add");
+        b.onclick = () => {
+          const line = title + ": " + pick;
+          if (!slip.includes(line)) slip.push(line);
+          drawSlip();
+        };
+        card.append(b);
+      }
+    }
+    $("list").append(card);
+  });
+}
+
+let latest = 0;
+async function load() {
+  const id = ++latest;
+  $("list").textContent = "Loading…";
+  try {
+    const day = $("date").value.replaceAll("-", "");
+    const r = await fetch("https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?limit=300&dates=" + day);
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    if (id !== latest) return;
+    games = data.events || [];
+    draw();
+  } catch (e) {
+    if (id === latest) $("list").textContent = "Could not load matches. Try again.";
+  }
+}
+
+const now = new Date();
+$("date").value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+$("date").onchange = load;
+$("search").oninput = draw;
+$("clear").onclick = () => { slip =

@@ -5,129 +5,140 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Prediction Super</title>
 <style>
-:root{color-scheme:light dark;--bg:#f4f6f5;--card:#fff;--text:#111;--accent:#0a7d45}
-@media(prefers-color-scheme:dark){:root{--bg:#101412;--card:#1b221e;--text:#eee;--accent:#35c279}}
-body{margin:0;padding:12px;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text)}
-h1{color:var(--accent);margin:4px 0}
-input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--accent);background:var(--card);color:var(--text)}
-input{width:100%;box-sizing:border-box;margin:6px 0}
-.card{background:var(--card);border-radius:10px;padding:12px;margin:8px 0}
-.pick{color:var(--accent);font-weight:bold}
-small{opacity:.7}
+:root{color-scheme:light dark}
+body{margin:0;padding:12px;font-family:system-ui,sans-serif}
+h1,h3{color:#1fa463;margin:6px 0}
+input,button{font:inherit;padding:8px;margin:3px;border-radius:8px;border:1px solid #1fa463;background:transparent;color:inherit}
+.card{border:1px solid #8886;border-radius:10px;padding:10px;margin:8px 0}
+.on{background:#1fa463;color:#fff}
 </style>
 </head>
 <body>
 <h1>Prediction Super</h1>
-<small>18+ only. Estimates, not guarantees. You can lose money.</small>
-<input type="date" id="date">
-<input type="search" id="search" placeholder="Search team">
-<div class="card"><b>My picks</b><div id="slip">Tap “Add” on a match.</div>
-<button id="copy">Copy picks</button> <button id="clear">Clear</button></div>
-<div id="list">Loading…</div>
+<small>18+ only. Model estimates, not guarantees. You can lose money.</small><br>
+<input type="date" id="date"><input type="search" id="search" placeholder="Search team">
+<div class="card"><b>My slip</b><div id="slip"></div><button id="copy">Copy</button><button id="clear">Clear</button></div>
+<div id="status"></div><div id="list"></div>
 <script>
 const $ = id => document.getElementById(id);
-let games = [], slip = [];
+const LEAGUES = {"eng.1":"Premier League","esp.1":"La Liga","ita.1":"Serie A","ger.1":"Bundesliga","fra.1":"Ligue 1","eng.2":"Championship","ned.1":"Eredivisie","por.1":"Portugal","tur.1":"Turkey","sco.1":"Scotland","uefa.champions":"Champions League","uefa.europa":"Europa League"};
+let games = [], slip = {}, run = 0;
+function el(tag, text, cls) { const e = document.createElement(tag); e.textContent = text || ""; if (cls) e.className = cls; return e; }
+async function get(url) { const r = await fetch(url, {signal: AbortSignal.timeout(20000)}); if (!r.ok) throw 0; return r.json(); }
 
-function el(tag, text, cls) {
-  const e = document.createElement(tag);
-  e.textContent = text;
-  if (cls) e.className = cls;
-  return e;
+async function table(code) {
+  const data = await get("https://site.api.espn.com/apis/v2/sports/soccer/" + code + "/standings");
+  const teams = {}; let goals = 0, played = 0;
+  (data.children || []).flatMap(c => c.standings.entries).forEach(e => {
+    const s = n => (e.stats.find(x => x.name === n) || {}).value || 0;
+    const t = {gp: s("gamesPlayed"), gf: s("pointsFor"), ga: s("pointsAgainst"), pts: s("points"), rank: s("rank")};
+    teams[e.team.id] = t; goals += t.gf; played += t.gp;
+  });
+  return {teams, avg: played ? goals / played : 0};
 }
 
-// Strength 0 to 1 from season record (W-D-L) and recent form
-function strength(team) {
-  const rec = team.records && team.records[0] && team.records[0].summary;
-  const [w, d, l] = (rec || "").split("-").map(Number);
-  const n = w + d + l;
-  if (!n || n < 4) return null;
-  let s = (3 * w + d) / (3 * n);
-  const form = (team.form || "").split("");
-  if (form.length) {
-    const f = form.reduce((t, r) => t + (r === "W" ? 3 : r === "D" ? 1 : 0), 0) / (3 * form.length);
-    s = 0.6 * s + 0.4 * f;
-  }
-  return s;
-}
+function poisson(mean) { const p = [Math.exp(-mean)]; for (let k = 1; k <= 10; k++) p[k] = p[k - 1] * mean / k; return p; }
 
-function predict(home, away) {
-  const h = strength(home), a = strength(away);
-  if (h === null || a === null) return "Not enough data";
-  const gap = h + 0.08 - a; // small home advantage
-  if (gap > 0.3) return home.team.displayName + " to win";
-  if (gap < -0.3) return away.team.displayName + " to win";
-  if (gap > 0.1) return home.team.displayName + " or draw";
-  if (gap < -0.1) return away.team.displayName + " or draw";
-  return "Too close to call";
+function analyse(h, a, avg) {
+  // Blend each team with the league average so small samples do not mislead
+  const rate = (goals, gp) => (goals + 4 * avg) / (gp + 4) / avg;
+  const hx = avg * rate(h.gf, h.gp) * rate(a.ga, a.gp) * 1.12;
+  const ax = avg * rate(a.gf, a.gp) * rate(h.ga, h.gp) * 0.9;
+  const hp = poisson(hx), ap = poisson(ax), scores = [];
+  hp.forEach((x, i) => ap.forEach((y, j) => scores.push({i, j, p: x * y})));
+  const total = scores.reduce((t, s) => t + s.p, 0);
+  const P = test => scores.reduce((t, s) => t + (test(s) ? s.p : 0), 0) / total;
+  const one = P(s => s.i > s.j), draw = P(s => s.i === s.j), two = P(s => s.i < s.j);
+  const markets = {
+    "1X2": [["Home", one], ["Draw", draw], ["Away", two]],
+    "Double chance": [["1X", one + draw], ["12", one + two], ["X2", draw + two]],
+    "Draw no bet": [["Home", one / (one + two)], ["Away", two / (one + two)]],
+    "Total goals": [1.5, 2.5, 3.5].flatMap(n => [["Over " + n, P(s => s.i + s.j > n)], ["Under " + n, P(s => s.i + s.j < n)]]),
+    "Both teams score": [["Yes", P(s => s.i && s.j)], ["No", P(s => !s.i || !s.j)]],
+    "Team goals": [["Home over 0.5", P(s => s.i > 0)], ["Home over 1.5", P(s => s.i > 1)], ["Away over 0.5", P(s => s.j > 0)], ["Away over 1.5", P(s => s.j > 1)]],
+    "Correct score": scores.sort((x, y) => y.p - x.p).slice(0, 3).map(s => [s.i + "-" + s.j, s.p / total])
+  };
+  return {hx, ax, one, draw, two, markets};
 }
 
 function drawSlip() {
+  const picks = Object.values(slip);
   $("slip").textContent = "";
-  if (!slip.length) $("slip").textContent = "Tap “Add” on a match.";
-  slip.forEach(p => $("slip").append(el("div", p)));
+  picks.forEach(p => $("slip").append(el("div", p.text)));
+  const all = picks.reduce((t, p) => t * p.p, 1);
+  $("slip").append(el("b", picks.length ? "Chance all win: " + (all * 100).toFixed(1) + "%" : "Tap a market to add it."));
+}
+
+function card(g) {
+  const box = el("div", "", "card");
+  box.append(el("small", g.league + " • " + new Date(g.date).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})));
+  box.append(el("h3", g.home.team.displayName + " vs " + g.away.team.displayName));
+  if (g.state !== "pre") { box.append(el("div", "Score: " + g.home.score + " - " + g.away.score + " (" + g.detail + ")")); return box; }
+  if (!g.h || !g.a || !g.avg || g.h.gp < 4 || g.a.gp < 4) { box.append(el("div", "Not enough data to analyse.")); return box; }
+  const r = analyse(g.h, g.a, g.avg);
+  const line = (team, t, form) => team.team.displayName + ": " + (t.rank ? "position " + t.rank + ", " : "") + t.pts + " pts, scores " + (t.gf / t.gp).toFixed(2) + " and concedes " + (t.ga / t.gp).toFixed(2) + " a game" + (form ? ", form " + form : "") + ".";
+  const gap = r.one - r.two;
+  const verdict = Math.abs(gap) < 0.12 ? "Evenly matched, so a straight win pick is risky." : (gap > 0 ? g.home : g.away).team.displayName + " has the edge" + (Math.abs(gap) > 0.35 ? " clearly." : ", but not by much.");
+  const goals = r.hx + r.ax > 2.9 ? "Goals are likely." : r.hx + r.ax < 2.3 ? "Expect a tight, low-scoring game." : "Goal total is near average.";
+  box.append(el("p", line(g.home, g.h, g.home.form)), el("p", line(g.away, g.a, g.away.form)));
+  box.append(el("p", "Expected goals (model): " + r.hx.toFixed(2) + " - " + r.ax.toFixed(2) + ". " + verdict + " " + goals));
+  const more = el("details"); more.append(el("summary", "All markets (chance | fair odds)"));
+  Object.entries(r.markets).forEach(([name, options]) => {
+    more.append(el("h3", name));
+    options.forEach(([label, p]) => {
+      const text = g.home.team.displayName + " vs " + g.away.team.displayName + ": " + name + " " + label + " @ " + (1 / p).toFixed(2);
+      const b = el("button", label + " " + Math.round(p * 100) + "% | " + (1 / p).toFixed(2), slip[g.id] && slip[g.id].text === text ? "on" : "");
+      b.onclick = () => {
+        more.querySelectorAll("button").forEach(x => x.className = "");
+        if (slip[g.id] && slip[g.id].text === text) delete slip[g.id];
+        else { slip[g.id] = {text, p}; b.className = "on"; }
+        drawSlip();
+      };
+      more.append(b);
+    });
+  });
+  box.append(more);
+  return box;
 }
 
 function draw() {
   const q = $("search").value.toLowerCase();
   $("list").textContent = "";
-  const shown = games.filter(g => (g.name || "").toLowerCase().includes(q));
-  if (!shown.length) $("list").textContent = "No matches found.";
-  shown.forEach(g => {
-    const c = g.competitions[0];
-    const home = c.competitors.find(t => t.homeAway === "home");
-    const away = c.competitors.find(t => t.homeAway === "away");
-    if (!home || !away) return;
-    const state = g.status.type.state;
-    const title = home.team.displayName + " vs " + away.team.displayName;
-    const info = state === "pre"
-      ? new Date(g.date).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
-      : home.score + " - " + away.score + " (" + g.status.type.shortDetail + ")";
-    const card = el("div", "", "card");
-    card.append(el("div", title), el("small", info));
-    if (state === "pre") {
-      const pick = predict(home, away);
-      card.append(el("div", pick, "pick"));
-      if (pick !== "Not enough data" && pick !== "Too close to call") {
-        const b = el("button", "Add");
-        b.onclick = () => {
-          const line = title + ": " + pick;
-          if (!slip.includes(line)) slip.push(line);
-          drawSlip();
-        };
-        card.append(b);
-      }
-    }
-    $("list").append(card);
-  });
+  games.filter(g => (g.home.team.displayName + " " + g.away.team.displayName).toLowerCase().includes(q))
+    .sort((x, y) => x.date.localeCompare(y.date)).forEach(g => $("list").append(card(g)));
 }
 
-let latest = 0;
 async function load() {
-  const id = ++latest;
-  $("list").textContent = "Loading…";
-  try {
-    const day = $("date").value.replaceAll("-", "");
-    const r = await fetch("https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?limit=300&dates=" + day);
-    if (!r.ok) throw new Error();
-    const data = await r.json();
-    if (id !== latest) return;
-    games = data.events || [];
-    draw();
-  } catch (e) {
-    if (id === latest) $("list").textContent = "Could not load matches. Try again.";
-  }
+  const id = ++run, day = $("date").value.replaceAll("-", "");
+  games = []; draw();
+  let done = 0, failed = 0;
+  const total = Object.keys(LEAGUES).length;
+  const status = () => $("status").textContent = done < total ? "Loading " + done + "/" + total + " leagues…" : games.length + " matches" + (failed ? ", " + failed + " leagues failed to load" : "");
+  status();
+  await Promise.all(Object.entries(LEAGUES).map(async ([code, league]) => {
+    try {
+      const data = await get("https://site.api.espn.com/apis/site/v2/sports/soccer/" + code + "/scoreboard?dates=" + day);
+      const events = data.events || [];
+      const t = events.length ? await table(code).catch(() => ({teams: {}, avg: 0})) : null;
+      if (id !== run) return;
+      events.forEach(e => {
+        const c = e.competitions[0].competitors;
+        const home = c.find(x => x.homeAway === "home"), away = c.find(x => x.homeAway === "away");
+        games.push({id: e.id, date: e.date, league, home, away, state: e.status.type.state, detail: e.status.type.shortDetail, h: t.teams[home.team.id], a: t.teams[away.team.id], avg: t.avg});
+      });
+      if (events.length) draw();
+    } catch (err) { failed++; }
+    if (id === run) { done++; status(); }
+  }));
 }
 
 const now = new Date();
 $("date").value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 $("date").onchange = load;
 $("search").oninput = draw;
-$("clear").onclick = () => { slip = []; drawSlip(); };
-$("copy").onclick = async () => {
-  try { await navigator.clipboard.writeText(slip.join("\n")); $("copy").textContent = "Copied"; }
-  catch (e) { $("copy").textContent = "Copy failed"; }
-  setTimeout(() => $("copy").textContent = "Copy picks", 1500);
-};
+$("clear").onclick = () => { slip = {}; drawSlip(); draw(); };
+$("copy").onclick = () => navigator.clipboard.writeText(Object.values(slip).map(p => p.text).join("\n"));
+drawSlip();
 load();
 </script>
 </body>

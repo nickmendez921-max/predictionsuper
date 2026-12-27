@@ -122,4 +122,13 @@ const now = new Date();
 $("date").value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 $("date").onchange = load;
 $("search").oninput = draw;
-$("clear").onclick = () => { slip =
+$("clear").onclick = () => { slip = []; drawSlip(); };
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(slip.join("\n")); $("copy").textContent = "Copied"; }
+  catch (e) { $("copy").textContent = "Copy failed"; }
+  setTimeout(() => $("copy").textContent = "Copy picks", 1500);
+};
+load();
+</script>
+</body>
+</html>
